@@ -285,8 +285,17 @@ def analyze_sample(detector, models, frames, sample, store, operations, reid=Non
         model_request, model_catalog = model_input(request, indices)
         labeled = labeled_frames(frames, model_catalog)
         inference_started = time.monotonic()
+        merchandise_prompt = ""
+        if any(rule.get("condition", {}).get("kind") == "merchandise_removal"
+               for rule in sample.get("alert_rules", [])):
+            merchandise_prompt = (
+                "\nFor Merchandise removal, record each clear visible pickup of a box or portable item. "
+                "In each new camera sample, report a visible box or portable item held or carried by the tracked person "
+                "as a hold or carry in new_possessions, even when earlier history already lists the item. "
+                "Report a visible put_down or give. Use only items visible with that person in these frames."
+            )
         raw_output = models.describe([labeled[i] for i in indices],
-                                     configurable_prompt(sample.get("capture_settings")) + "\n\nRequired output protocol:\n" + SCENE_PROMPT + "\n\nINPUT_JSON:\n" + json.dumps(model_request,separators=(',',':')),
+                                     configurable_prompt(sample.get("capture_settings")) + "\n\nRequired output protocol:\n" + SCENE_PROMPT + merchandise_prompt + "\n\nINPUT_JSON:\n" + json.dumps(model_request,separators=(',',':')),
                                      max_new_tokens=scene_token_budget(model_catalog),frame_indices=indices)
         emit(operations,state="scene_inference_timing",sample_id=sample['sample_id'],camera_id=sample['camera_id'],
              seconds=round(time.monotonic()-inference_started,3),input_characters=len(json.dumps(model_request)),

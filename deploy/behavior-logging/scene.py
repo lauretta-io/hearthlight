@@ -7,6 +7,7 @@ from zone_explanations import zone_reports
 from exit_observations import parse_exits
 from activity import parse_activity
 from interactions import parse_interactions
+from incidents import parse_incidents
 from interaction_areas import annotate_contact
 from interaction_format import normalize_object_kind
 from change_reports import change_inputs,empty_changes,RELEASES
@@ -14,8 +15,8 @@ from change_reports import change_inputs,empty_changes,RELEASES
 SCENE_PROMPT = '''Analyze the ordered camera frames and supplied track catalog. Boxes identify local
 track_id only; never infer identity, ownership, intent, or activity between samples.
 Return exactly this JSON structure, one persons entry per supplied track_id:
-{"scene_description":"concise chronological explanation including configured zones","persons":[{"track_id":1,"description":"one short sentence of visible behavior","new_interactions":[],"ended_interactions":[],"new_possessions":[],"ended_possessions":[],"exits":[]}]}
-All four change arrays are mandatory. Use [] when no supported candidate exists.
+{"scene_description":"concise chronological explanation including configured zones","persons":[{"track_id":1,"description":"one short sentence of visible behavior","new_interactions":[],"ended_interactions":[],"new_possessions":[],"ended_possessions":[],"incidents":[],"exits":[]}]}
+All four change arrays and incidents are mandatory. Use [] when no supported candidate exists.
 These are proposed changes. The state reducer compares prior logs and merges repeats.
 new_interactions: visible current object/person contact, including continuing contact
 that might be a new start. ended_interactions: evidence of contact ending.
@@ -48,6 +49,18 @@ Holding alone is hold, never pickup. Laptop/computer operation on a table is use
 not hold. Tables and shelves are fixed fixtures: touch/use interactions, never possessions.
 Visible hand-to-table/shelf contact belongs in new_interactions. Walking near furniture
 or occupying its zone is not physical contact. People are never possessions.
+incidents: visible safety events performed or experienced by THIS track, else [].
+Medical incident_type values: fall (visible change from upright to the floor across
+distinct frames), lying_on_floor (body lying flat on the floor, not sitting, kneeling
+or crouching), convulsive_movement (repeated jerking of limbs or body across distinct
+frames). Property incident_type values: strike_object, kick_object, throw_object
+(forceful hand/foot contact with, or throwing of, an object or fixture) and
+object_damaged (an object visibly breaks, shatters or is knocked over by this track).
+Each incident requires incident_type, actor_track_id (this track_id), certainty
+(clear or unclear), evidence, start_frame and end_frame; property types also need
+item and appearance of the OBJECT. Describe only what is visible: never name a
+medical condition or infer intent. Sitting, bending, exercising, playing, setting
+items down or ordinary handling are not incidents.
 Use prior_state, person_description and behavior_context as historical context, not
 proof of current activity. For an existing object optionally copy its reference_key
 exactly; use its existing item and appearance for endings. Do not invent references.
@@ -101,7 +114,12 @@ def labeled_frames(frames, request):
             draw = ImageDraw.Draw(image)
             l,t,r,b=zone['region']
             rect=(l*image.width,t*image.height,r*image.width,b*image.height)
-            draw.rectangle(rect, outline='red' if zone['kind']=='exit' else 'cyan', width=3)
+            color = 'red' if zone['kind']=='exit' else 'cyan'
+            if zone.get('polygon'):
+                points = [(x*image.width, y*image.height) for x,y in zone['polygon']]
+                draw.line(points + points[:1], fill=color, width=3)
+            else:
+                draw.rectangle(rect, outline=color, width=3)
             draw.text((rect[0]+5,rect[1]+5),zone['name'],fill='red' if zone['kind']=='exit' else 'cyan',font=font)
     for track in request["tracks"]:
         color = colors[(track["track_id"] - 1) % len(colors)]
@@ -231,9 +249,15 @@ def parse_scene(raw, request, frames):
             except (ValueError, TypeError) as error:
                 exits = []
                 issues.append(str(error))
+            try:
+                incidents = parse_incidents(report.get("incidents"), track_id, catalog, frames)
+            except (ValueError, TypeError) as error:
+                incidents = []
+                issues.append(str(error))
             activity = {"description": report["description"][:2000],
                         "events": sorted(valid_events, key=lambda item: (item["end_frame"], item["start_frame"])),
-                        "interactions": valid_interactions, "exits": exits, "state_changes": state_changes}
+                        "interactions": valid_interactions, "exits": exits, "incidents": incidents,
+                        "state_changes": state_changes}
         except (ValueError, TypeError) as error:
             description = report.get("description")
             usable_description = isinstance(description, str) and bool(description.strip())

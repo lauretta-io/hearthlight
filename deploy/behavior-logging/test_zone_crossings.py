@@ -9,6 +9,11 @@ class ZoneCrossingTests(unittest.TestCase):
  def test_outbound_crossing_uses_one_track_and_preserves_frame_evidence(self):
   row=crossing_events(self.request())[1][0]
   self.assertEqual(row['direction'],'outbound');self.assertEqual(row['evidence_method'],'tracked_zone_crossing');self.assertEqual((row['start_frame'],row['end_frame']),(0,4));self.assertEqual(row['inside_frame_count'],3)
+ def test_selected_exit_filters_other_crossings(self):
+  request=self.request()
+  request['zones'].append({**request['zones'][0],'id':'second-exit'})
+  request['building_exit']['zone_id']='second-exit'
+  self.assertEqual([row['zone_id'] for row in crossing_events(request)[1]],['second-exit'])
  def test_inbound_stationary_disappearance_or_reversal_do_not_exit(self):
   for xs in [[.98,.92,.83,.76,.6],[.8]*5,[.6,.76,.83],[.6,.76,.83,.76,.6],[.8,.83,.92,.98]]:
    self.assertEqual(crossing_events(self.request(xs)),{})

@@ -1,5 +1,6 @@
 """Capture-time zone context and measured occupancy, separate from inferred contact."""
 from zone_crossings import crossing_events
+from zone_geometry import point_in_zone
 
 DIRECTIONS={'right':'left to right','left':'right to left','down':'top to bottom','up':'bottom to top'}
 
@@ -9,12 +10,11 @@ def zone_reports(request):
     crossings=crossing_events(request)
     result=[]
     for zone in request.get('zones',[]):
-        left,top,right,bottom=zone['region']
         occupied=set()
         for track in request.get('tracks',[]):
             for detection in track['detections']:
                 x1,y1,x2,y2=detection['box_xyxy']
-                if left <= (x1+x2)/2/width <= right and top <= y2/height <= bottom:
+                if width > 0 and height > 0 and point_in_zone(zone, (x1+x2)/2/width, y2/height):
                     occupied.add(detection['frame_index'])
         evidence=[{**event,'track_id':track_id} for track_id,events in crossings.items() for event in events if event['zone_id']==zone['id']]
         result.append({**zone,'tracking_status':request.get('tracking_status','unavailable'),

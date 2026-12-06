@@ -6,6 +6,7 @@ import re
 import sqlite3
 from uuid import NAMESPACE_URL, uuid5
 
+import incidents
 import interactions
 import moments
 from zone_explanations import zone_explanation
@@ -266,6 +267,8 @@ class ActivityStore:
                     "snapshot_frame": track.get("snapshot_frame"),
                     "exits": report.get("exits", []),
                 }
+                behavior["incidents"] = incidents.record_rows(
+                    sample, track, behavior_id, report.get("moment"), report.get("incidents"))
                 behavior["interactions"] = interactions.record_report(
                     self.db, {**sample, "behavior_id": behavior_id, "moment": report.get("moment")}, track, report, catalog
                 ) if report.get("interactions") else []

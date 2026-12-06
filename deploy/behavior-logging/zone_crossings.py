@@ -1,5 +1,8 @@
 """Directional zone crossings from one continuous local track; no identity matching."""
 
+from zone_geometry import point_in_zone
+
+
 def crossing_events(request):
     width, height = request['frame_size']['width'], request['frame_size']['height']
     configured = request.get('building_exit')
@@ -10,6 +13,8 @@ def crossing_events(request):
         for zone in request.get('zones', []):
             if zone.get('kind') != 'exit':
                 continue
+            if configured.get('zone_id') and zone['id'] != configured['zone_id']:
+                continue
             left, top, right, bottom = zone['region']
             direction = zone.get('outboundDirection', 'right')
             if direction == 'right': low, high, cross_low, cross_high = left, right, top, bottom
@@ -19,7 +24,7 @@ def crossing_events(request):
             else: continue
             span=high-low
             low,high=low+span*zone.get('entryGate',0),low+span*zone.get('exitGate',1)
-            start = previous = None
+            start = previous = before_start = before_end = None
             inside = 0
             for detection in sorted(track['detections'], key=lambda row: row['frame_index']):
                 frame = detection['frame_index']
@@ -30,15 +35,22 @@ def crossing_events(request):
                 if previous is not None and frame-previous > 2:
                     start, inside = None, 0
                 previous = frame
+                current_point = (progress, cross)
                 if not cross_low <= cross <= cross_high:
                     start, inside = None, 0
                     continue
                 if progress < low-.005:
-                    start, inside = detection, 0
+                    start, inside, before_start = detection, 0, current_point
                 elif low+.005 <= progress <= high-.005 and start is not None:
-                    inside += 1
+                    if zone.get('polygon') and (not point_in_zone(zone, x, y) or
+                            (inside == 0 and not crossed_polygon_gate(zone, direction, low, before_start, current_point))):
+                        start, inside = None, 0
+                    else:
+                        inside += 1
+                        before_end = current_point
                 elif progress > high+.005:
-                    if start is not None and inside >= 2:
+                    if start is not None and inside >= 2 and (not zone.get('polygon') or
+                            crossed_polygon_gate(zone, direction, high, before_end, current_point)):
                         result.setdefault(track['track_id'], []).append({
                             'exit_id': configured['id'], 'direction': 'outbound', 'certainty': 'clear',
                             'start_frame': start['frame_index'], 'end_frame': frame,
@@ -49,6 +61,19 @@ def crossing_events(request):
                         })
                     start, inside = None, 0
     return result
+
+
+def crossed_polygon_gate(zone, direction, gate, before, after):
+    progress, cross = before
+    next_progress, next_cross = after
+    across = cross + (next_cross-cross)*(gate-progress)/(next_progress-progress)
+    if direction == 'right':
+        return point_in_zone(zone, gate, across)
+    if direction == 'left':
+        return point_in_zone(zone, -gate, across)
+    if direction == 'down':
+        return point_in_zone(zone, across, gate)
+    return point_in_zone(zone, across, -gate)
 
 
 def attach_crossings(analysis, request):
@@ -81,9 +106,9 @@ def track_zone_motion(request):
         if len(detections)<2:continue
         for zone in request.get('zones',[]):
             if zone.get('kind')!='exit':continue
-            l,t,r,b=zone['region']
+            if width<=0 or height<=0:continue
             points=[((d['box_xyxy'][0]+d['box_xyxy'][2])/2/width,d['box_xyxy'][3]/height) for d in detections]
-            if not any(l<=x<=r and t<=y<=b for x,y in points):continue
+            if not any(point_in_zone(zone,x,y) for x,y in points):continue
             direction=zone.get('outboundDirection','right')
             dx,dy=points[-1][0]-points[0][0],points[-1][1]-points[0][1]
             progress=dx if direction=='right' else -dx if direction=='left' else dy if direction=='down' else -dy

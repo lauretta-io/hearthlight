@@ -1,4 +1,7 @@
 """Validate model-labelled contact with configured displays; presence is not contact."""
+from zone_geometry import box_overlaps_zone
+
+
 def annotate_contact(rows, raw, request, track):
     area_id=raw.get('interaction_area_id')
     role=raw.get('interaction_target_role')
@@ -8,12 +11,12 @@ def annotate_contact(rows, raw, request, track):
     if not area or role not in {'displayed_item','item_holding_area'}:
         raise ValueError('invalid_interaction_area_reference')
     width,height=request['frame_size']['width'],request['frame_size']['height']
-    l,t,r,b=area['region'];detections={d['frame_index']:d['box_xyxy'] for d in track['detections']}
+    detections={d['frame_index']:d['box_xyxy'] for d in track['detections']}
     for row in rows:
         if row['target_kind']!='object':raise ValueError('display_contact_requires_object_target')
         for index in [row['start_frame'],row['end_frame']]:
             x1,y1,x2,y2=detections[index]
-            if x2/width<l or x1/width>r or y2/height<t or y1/height>b:
+            if not box_overlaps_zone(area, x1/width, y1/height, x2/width, y2/height):
                 raise ValueError('contact_track_outside_declared_area')
         row.update(interaction_area_id=area_id,interaction_target_role=role)
     return rows

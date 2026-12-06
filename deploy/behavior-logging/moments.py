@@ -27,6 +27,9 @@ contact need not remain active and requires no possession. Mere proximity is ins
 first seen carrying, bag removal, disappearance or being near the doorway alone
 are not enough. This is an observable rule pattern, not a finding of ownership
 or criminal intent. Respect requirePoi using person_flags.isPoi when supplied.
+For person_incident, match only a clear current.incidents entry whose incident_type
+is listed in condition.incidents. Descriptions alone never establish an incident, and
+an incident is an observable pattern for review, not a medical or criminal finding.
 Use current confirmed exits and measured track_zone_motion for exit statements. Narrative descriptions alone do not establish exit direction or a crossing. Never describe roomward movement as an outbound exit.
 Return only IDs supplied in alert_rules.
 Return exactly JSON: {"summary": "concise current behavior", "behavior_changed": true|false, "matched_rule_ids": []}.
@@ -95,7 +98,8 @@ def prepare(db, sample, track, report, scene_description, evaluate_text, persons
     observation = {'description': report.get('description'), 'evidence_status': report.get('analysis_status', 'analyzed'), 'events': events,
                    'interactions': interactions, 'state_changes': report.get('state_changes',empty_changes()), 'scene_id': sample['sample_id'],
                    'camera_id': sample['camera_id'], 'timestamp': sample['sampled_at'],
-                   'exits': report.get('exits', [])}
+                   'exits': report.get('exits', []),
+                   'incidents': [dict(row) for row in report.get('incidents', []) if confirmed(row)]}
     possessions = {key: value for key, value in (previous or {}).get('possessions', {}).items() if not is_fixed_fixture(value.get('item'))}
     prior_signatures = {signature(row) for log in recent for row in
                         log['observation'].get('interactions', [])}
@@ -191,6 +195,12 @@ def prepare(db, sample, track, report, scene_description, evaluate_text, persons
     for row in report.get('exits', []):
         if row.get('certainty') == 'clear' and (row.get('exit_id'), row.get('direction')) not in prior_exits:
             changes.append({'kind': 'exit_change'})
+    # Ongoing incidents (still lying on the floor) extend the moment; a new type starts one.
+    prior_incidents = {(row.get('incident_type'), normal(row.get('item'))) for log in recent
+                       for row in log['observation'].get('incidents', [])}
+    for row in observation['incidents']:
+        if (row['incident_type'], normal(row.get('item'))) not in prior_incidents:
+            changes.append({'kind': 'incident_change', 'incident_type': row['incident_type'], 'category': row.get('category')})
     context = {'person_description': sample.get('person_contexts', {}).get(person_id, ''),
                'existing_person_description': (previous or {}).get('summary', ''),
                'person_flags': sample.get('person_flags', {}).get(person_id, {}),
@@ -232,7 +242,7 @@ def prepare(db, sample, track, report, scene_description, evaluate_text, persons
         changes.append({'kind': 'behavior_change'})
     end_evidence=report.get('state_changes',{}).get('ended_interactions',[])
     uncertain_evidence=[row for rows in report.get('state_changes',{}).values() for row in rows if not confirmed(row)]
-    evidence_frames = sorted({row[key] for row in [*changed_events, *changed_interactions, *end_evidence, *uncertain_evidence, *report.get('exits', [])]
+    evidence_frames = sorted({row[key] for row in [*changed_events, *changed_interactions, *end_evidence, *uncertain_evidence, *report.get('exits', []), *observation['incidents']]
                               for key in ('start_frame', 'end_frame') if type(row.get(key)) is int})
     keyframe_frame = evidence_frames[-1] if evidence_frames else track.get('snapshot_frame')
     keyframe_timestamp = sample['sampled_at']
@@ -299,7 +309,7 @@ def prepare_reports(db, sample, request, analysis, evaluate_text, aliases_for=No
         for category in combined['state_changes']:
             values={json.dumps(event,sort_keys=True):event for row in reports for event in row.get('state_changes',{}).get(category,[])}
             combined['state_changes'][category]=list(values.values())
-        for field in ('events', 'interactions', 'exits'):
+        for field in ('events', 'interactions', 'exits', 'incidents'):
             unique = {json.dumps(event, sort_keys=True): event for row in reports for event in row.get(field, [])}
             combined[field] = sorted(unique.values(), key=lambda row: (row.get('end_frame', 0), row.get('start_frame', 0)))
         moment = prepare(db, sample, group['track'], combined, analysis['scene_description'], evaluate_text, group['aliases'])
