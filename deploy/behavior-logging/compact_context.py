@@ -1,5 +1,6 @@
 """Small model-facing temporal context; full geometry remains in stored evidence."""
 from datetime import datetime,timedelta
+from zone_geometry import point_in_zone
 
 
 def temporal_track(track,request):
@@ -9,10 +10,10 @@ def temporal_track(track,request):
     width,height=request['frame_size']['width'],request['frame_size']['height']
     zones=[]
     for zone in request.get('zones',[]):
-        l,t,r,b=zone['region'];inside=[]
+        inside=[]
         for d in detections:
             x1,y1,x2,y2=d['box_xyxy'];x,y=(x1+x2)/2/width,y2/height
-            inside.append(l<=x<=r and t<=y<=b)
+            inside.append(point_in_zone(zone,x,y))
         if not any(inside):continue
         entered=[];exited=[]
         for i in range(1,len(inside)):
@@ -50,7 +51,8 @@ def model_input(request,indices):
         short=temporal_track(track,request)
         if track.get('person_description'):short['person_description']=track['person_description']
         if track.get('behavior_context'):short['context']=compact_context(track['behavior_context'])
-        if track.get('prior_state'):short['prior_state']=track['prior_state']
+        if track.get('prior_state'):short['prior_state']=[
+            {k:v for k,v in row.items() if k!='pickup_event_id'} for row in track['prior_state']]
         tracks.append(short);catalog.append({**track,'detections':selected})
     payload={k:request[k] for k in ('camera_name','sample_started_at','sampled_at','sample_fps','scene_context','zones') if k in request}
     if 'scene_context' in payload:payload['scene_context']={k:v for k,v in payload['scene_context'].items() if k!='zones'}

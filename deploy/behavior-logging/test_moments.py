@@ -48,6 +48,15 @@ class MomentTests(unittest.TestCase):
         self.assertEqual(pickup['possessions']['bottle|blue']['origin'], 'observed_pickup')
         self.assertFalse(self.record(5, [self.event('hold')])['keyframe'])
 
+    def test_repeated_sighting_refreshes_possession_until_confirmed_absence(self):
+        self.record(1, [self.event('pick_up')])
+        again = self.record(2, [self.event('hold')])['possessions']['bottle|blue']
+        self.assertEqual(again['timestamp'], '2026-11-16T12:00:02Z')
+        self.assertEqual(again['origin'], 'observed_pickup')
+        missing = self.record(3, [self.event('seen_without_item')])
+        self.assertTrue(missing['keyframe'])
+        self.assertEqual(missing['possessions']['bottle|blue']['state'], 'absent')
+
     def test_interactions_compare_last_three_logs(self):
         interaction = {'target_kind': 'object', 'interaction_type': 'touch', 'item': 'desk', 'appearance': 'white', 'actor': 'target', 'certainty': 'clear'}
         self.record(1)

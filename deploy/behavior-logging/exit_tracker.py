@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 from PIL import Image
 from tracking import PersonDetector, link_detections
+from reid_frames import select_views
 from zone_crossings import attach_crossings, crossing_events
 from scene import build_request
 from activity import ActivityStore
@@ -60,6 +61,9 @@ class CrossingWindow:
                 # Keep only the crossing actor; retain original frame indices/clip.
                 sample={**sample,'sample_id':uuid4().hex}
                 req={**request,'scene_id':sample['sample_id'],'tracks':[track]}
+                # Carry neighboring boxes to the worker only for occlusion checks.
+                req['_nearby'] = {d['frame_index']: [b for b in rows[d['frame_index']][2]
+                                  if list(b) != d['box_xyxy']] for d in track['detections']}
                 analysis=attach_crossings(None,req)
                 analysis['errors']=[]
                 analysis['persons'][0]['exits']=fresh
@@ -125,10 +129,12 @@ def persist_jobs(jobs,logs):
             track=request['tracks'][0];detections=track['detections']
             person=None
             try:
-                vector=reid.embed([frames[d['frame_index']].crop(d['box_xyxy']) for d in detections])
                 local=[(d['frame_index'],tuple(d['box_xyxy'])) for d in detections]
+                views=select_views(frames,local,request.pop('_nearby',{}))
+                views.record(track)
+                vector=views.embed(reid,frames)
                 person=gallery.assign([vector],observed_at=datetime.fromisoformat(sample['sampled_at']).timestamp(),
-                    tracks=[local],qualities=[sum(min(1,(b[2]-b[0])/64)*min(1,(b[3]-b[1])/128) for _,b in local)/len(local)],
+                    tracks=[local],qualities=[views.quality],
                     track_keys=[f"{sample['sample_id']}:{track['track_id']-1}"])[0]
             except Exception as error:
                 log('tracking_exit_identity_unresolved',camera_id=sample['camera_id'],error_type=type(error).__name__)

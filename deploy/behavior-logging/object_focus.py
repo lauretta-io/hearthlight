@@ -3,6 +3,8 @@ import json
 from object_semantics import is_fixed_fixture
 import re
 from activity import activity_images, parse_activity
+from frame_sampling import select_frames
+from moments import confirmed, object_key
 from interactions import parse_interactions
 from interaction_format import normalize_object_kind
 from change_reports import change_inputs,empty_changes,RELEASES
@@ -45,16 +47,18 @@ def needed(track, report):
         appearance = str(event.get('appearance', '')).lower()
         if item in {'object', 'item', 'thing', 'white object', 'black object'} or re.search(r'\b(shirt|jacket|jeans|pants|mask)\b', appearance):
             return True
+    if (not any(confirmed(row) and row['action'] == 'pick_up' for row in events)
+            and re.search(r'\b(?:pick(?:s|ed|ing)? up|lift(?:s|ed|ing)? .*? from)\b', report['description'], re.I)):
+        return True
     if not events and re.search(r'\b(hold|holding|held|carry|carrying|pickup|pick up|picks up|picked up)\b', report['description'], re.I):
         return True
     return not any(row.get('target_kind') == 'object' for row in report.get('interactions', [])) and bool(re.search(r'\b(typ(?:e|es|ing)|touch(?:es|ing)?|using|uses|interacting with|working (?:on|at)|works? (?:on|at)|reaching (?:for|toward))\b', report['description'], re.I))
 
 
 def refine(models, frames, track, report, scene_description=''):
-    detections = sorted(track['detections'], key=lambda row: row['frame_index'])
-    # Bound visual cost while retaining both endpoints of the observed interval.
-    positions = sorted({round(i * (len(detections) - 1) / min(5, len(detections) - 1)) for i in range(min(6, len(detections)))}) if len(detections) > 1 else [0]
-    selected = [(detections[i]['frame_index'], detections[i]['box_xyxy']) for i in positions]
+    boxes = {d['frame_index']: d['box_xyxy'] for d in track['detections']}
+    indices = select_frames(frames, [track], candidates=boxes)
+    selected = [(i, boxes[i]) for i in indices]
     crops = activity_images(frames, selected)
     prompt = PROMPT.replace('\"actor_track_id\":1',f'\"actor_track_id\":{track["track_id"]}') + f'\nThe actor_track_id for this boxed track is {track["track_id"]}. Include this integer as actor_track_id on every entry. Do not use actor:"person".\n' + '\nScene context (not evidence of handling):\n' + scene_description[:2000]
     raw = models.describe(crops, prompt, max_new_tokens=768)
@@ -128,14 +132,23 @@ def refine_reports(models, frames, request, analysis):
                 report['object_refinement'] = {'status': 'invalid_entries' if result.get('rejected_entries') else 'no_additional_evidence', **result}
                 results.append(report['object_refinement'])
                 continue
-            preserved=[row for row in report.get('events',[]) if row.get('action') in RELEASES]
-            report['events'] = list({json.dumps(row,sort_keys=True):row for row in preserved+result['events']}.values())
+            # A close-up can show a hold without showing the original surface-to-hand transition.
+            watched = {object_key(row) for row in track.get('prior_state', []) if row.get('pickup_event_id')}
+            preserved = [row for row in report.get('events', []) if row['action'] in RELEASES or
+                         (confirmed(row) and (row['action'] in {'pick_up', 'put_in_bag', 'take_out_of_bag'} or
+                          object_key(row) in watched))]
+            def duplicate(row):
+                return any(confirmed(old) and row['action'] == old['action'] and object_key(row) == object_key(old)
+                           and row['start_frame'] <= old['end_frame'] and old['start_frame'] <= row['end_frame']
+                           for old in preserved)
+            additions = [row for row in result['events'] if not duplicate(row)]
+            report['events'] = sorted(preserved + additions, key=lambda row: (row['end_frame'], row['start_frame']))
             report['interactions'] = [row for row in report.get('interactions', []) if row.get('target_kind') == 'person' or row.get('interaction_area_id')] + result['interactions']
             changes=report.setdefault('state_changes',empty_changes())
             for category in ('ended_interactions','ended_possessions'):
                 changes[category]=list({json.dumps(row,sort_keys=True):row for row in changes.get(category,[])+result['state_changes'][category]}.values())
             changes['new_interactions']=report['interactions']
-            changes['new_possessions']=result['state_changes']['new_possessions']
+            changes['new_possessions'] = [row for row in report['events'] if row not in changes['ended_possessions']]
             if result['description']:
                 report['description'] = (report['description'] + ' ' + result['description'])[:4000]
             report['object_refinement'] = {'status': 'evaluated', **result}

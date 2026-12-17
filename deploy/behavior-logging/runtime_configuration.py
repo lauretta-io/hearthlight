@@ -4,6 +4,7 @@ import json,os,time
 from pathlib import Path
 from urllib.request import Request,urlopen
 from zoneinfo import ZoneInfo
+from media_retention import schedule_cleanup
 
 class RuntimeConfiguration:
     def __init__(self,url,token_file,logs,interval=15):
@@ -27,6 +28,8 @@ class RuntimeConfiguration:
             mapping.update(config.get('camera_map',{}));mapping.update({c['id']:c['id'] for c in config['cameras']})
             data={'tenantId':config['tenantId'],'cameras':mapping,'theftAgent':config.get('theftAgent')}
             temporary=map_file.with_suffix('.tmp');temporary.write_text(json.dumps(data));os.chmod(temporary,0o600);temporary.replace(map_file)
+            if config.get('mediaRetentionManaged') is True:
+                schedule_cleanup(self, config['tenantId'])
         return self.configuration
     def status(self,camera_id,online):
         try:self.request(self.url+'/status',{'cameraId':camera_id,'online':online})

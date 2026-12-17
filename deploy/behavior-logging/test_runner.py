@@ -10,6 +10,10 @@ spec.loader.exec_module(runner)
 
 
 class LoggerBoundaryTests(unittest.TestCase):
+    def test_default_sampling_covers_eight_seconds(self):
+        with patch.dict(runner.os.environ, clear=True):
+            self.assertEqual(runner.sampling_settings(), (32, 4.0))
+
     def test_rejects_non_camera_inputs(self):
         for url in ["file:///etc/passwd", "https://example.com/image.jpg", ""]:
             with self.assertRaises(ValueError):

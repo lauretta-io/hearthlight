@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import os
 from pathlib import Path
+from media_retention import managed
 import subprocess
 import time
 from uuid import uuid4
@@ -11,6 +12,8 @@ _last_cleanup = 0
 
 
 def prune_clips(database):
+    if managed(database):
+        return
     global _last_cleanup
     retention = float(os.environ.get('BEHAVIOR_CLIP_RETENTION_HOURS','0'))
     if retention <= 0 or (_last_cleanup and time.monotonic()-_last_cleanup <= 1800):
@@ -58,6 +61,6 @@ def capture_clip(frames, request, database):
         'end_at':end.isoformat(), 'duration_seconds':len(frames)/fps,
         'kind':'sampled_frames','sample_fps':fps,'frame_count':len(frames)}
     retention = float(os.environ.get('BEHAVIOR_CLIP_RETENTION_HOURS','0'))
-    if retention > 0:
+    if retention > 0 and not managed(database):
         request['recorded_clip']['expires_at'] = (datetime.now(timezone.utc)+timedelta(hours=retention)).isoformat()
     prune_clips(database)

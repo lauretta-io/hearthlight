@@ -142,6 +142,10 @@ ranked AS (SELECT *,
     THEN observed_at END) OVER (PARTITION BY target_kind,target_key) AS last_taken_at
   FROM filtered)
 SELECT r.*,
+ (SELECT CASE WHEN p.interaction_type='pick_up' THEN p.event_id END
+    FROM filtered p WHERE r.target_kind='object' AND p.target_kind='object' AND p.target_key=r.target_key
+    AND p.interaction_type IN ('pick_up','receive','put_down','give','seen_without_item')
+    ORDER BY p.observed_at DESC,p.end_frame DESC,p.event_id DESC LIMIT 1) AS pickup_event_id,
  (SELECT p.interaction_type FROM filtered p WHERE r.target_kind='object' AND p.target_kind='object'
     AND p.target_key=r.target_key AND p.interaction_type IN ('pick_up','receive')
     ORDER BY p.observed_at DESC,p.end_frame DESC,p.event_id DESC LIMIT 1) AS last_acquisition_type,
@@ -177,4 +181,6 @@ def prior_context(db, person_id, limit=100):
              "target_person_id": r["target_person_id"], "interaction_type": r["interaction_type"],
              "direction": r["direction"], "last_observed_at": r["possession_observed_at"] or r["observed_at"],
              "last_acquisition_type": r["last_acquisition_type"],
+             **({"last_taken_at": r["last_taken_at"], "pickup_event_id": r["pickup_event_id"]}
+                if r["pickup_event_id"] and r["last_taken_at"] else {}),
              "last_observed_possession": r["last_possession_status"]} for r in rows]

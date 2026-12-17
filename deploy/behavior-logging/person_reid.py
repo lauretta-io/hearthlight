@@ -11,6 +11,7 @@ import numpy as np
 
 from rerank import reciprocal_distances
 from feature_bank import FeatureBank
+from reid_frames import new_track_fragments
 
 
 def unit_vector(vector):
@@ -174,7 +175,7 @@ class PersonGallery:
             decisions.append((winner, accepted, False))
         return decisions
 
-    def assign(self, embeddings, observed_at=None, tracks=None, qualities=None, track_keys=None):
+    def assign(self, embeddings, observed_at=None, tracks=None, qualities=None, track_keys=None, sample_fps=None):
         now = time()
         if qualities is not None:embeddings=[e if qualities[i]>=.3 else None for i,e in enumerate(embeddings)]
         with self.db:
@@ -206,6 +207,7 @@ class PersonGallery:
             claims = Counter(person_id for person_id, _, _ in decisions if person_id is not None)
             decision_list=list(decisions)
             by_index=dict(zip([i for i,e in enumerate(embeddings) if e is not None],decision_list))
+            fragments = new_track_fragments(tracks, embeddings, by_index, sample_fps)
             decisions = iter(decision_list)
             assignments = []
             for index, embedding in enumerate(embeddings):
@@ -213,6 +215,10 @@ class PersonGallery:
                     assignments.append(None)
                     continue
                 candidate, accepted, create = next(decisions)
+                if index in fragments:
+                    # A second fragment is not independent evidence for the bank.
+                    assignments.append(assignments[fragments[index]])
+                    continue
                 person_id = None
                 if create:
                     person_id = uuid4().hex

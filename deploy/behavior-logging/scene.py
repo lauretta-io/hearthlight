@@ -78,6 +78,24 @@ Return one persons entry for EVERY supplied track_id, and persons:[] if tracks i
 Return JSON only, without Markdown or legacy events/interactions fields.'''
 
 
+def scene_protocol(tracks, merchandise_enabled):
+    # The detailed schema includes an example track. Keep it out of scenes
+    # without eligible tracks so the model cannot copy the example as evidence.
+    if not tracks:
+        return """Describe only visible activity in the supplied ordered frames in one short sentence.
+There are no eligible tracks in this sample. Do not assign identities, track IDs, ownership or intent.
+Return only JSON with an empty persons array: {"scene_description":"...","persons":[]}"""
+    if merchandise_enabled:
+        return SCENE_PROMPT + (
+            "\nFor Merchandise removal, record each clear visible pickup of a box or portable item. "
+            "In each new camera sample, report a visible box or portable item held or carried by the tracked person "
+            "as a hold or carry in new_possessions, even when earlier history already lists the item. "
+            "For the same visible item, reuse its prior_state reference_key on holds, carries, bagging, returns and handoffs. "
+            "Report a visible put_down or give. Use only items visible with that person in these frames."
+        )
+    return SCENE_PROMPT
+
+
 def build_request(sample, frames, tracks, person_ids, tracking_status="ready"):
     fps = sample.get("sample_fps", 1)
     catalog = []
@@ -103,14 +121,14 @@ def build_request(sample, frames, tracks, person_ids, tracking_status="ready"):
     request["zone_reports"] = zone_reports(request)
     return request
 
-def labeled_frames(frames, request):
+def labeled_frames(frames, request, indices=None):
     from PIL import ImageDraw, ImageFont
 
-    images = [frame.copy() for frame in frames]
+    images = {i: frames[i].copy() for i in (indices if indices is not None else range(len(frames)))}
     font = ImageFont.truetype("DejaVuSans.ttf", 16)
     colors = ["yellow", "cyan", "magenta", "lime", "orange", "red"]
     for zone in request.get('zones', []):
-        for image in images:
+        for image in images.values():
             draw = ImageDraw.Draw(image)
             l,t,r,b=zone['region']
             rect=(l*image.width,t*image.height,r*image.width,b*image.height)
@@ -124,6 +142,8 @@ def labeled_frames(frames, request):
     for track in request["tracks"]:
         color = colors[(track["track_id"] - 1) % len(colors)]
         for detection in track["detections"]:
+            if detection["frame_index"] not in images:
+                continue
             draw = ImageDraw.Draw(images[detection["frame_index"]])
             x1, y1, x2, y2 = detection["box_xyxy"]
             draw.rectangle((x1, y1, x2, y2), outline=color, width=2)
@@ -132,7 +152,7 @@ def labeled_frames(frames, request):
             bounds = draw.textbbox((x, y), label, font=font)
             draw.rectangle(bounds, fill="black")
             draw.text((x, y), label, font=font, fill=color)
-    return images
+    return images if indices is not None else list(images.values())
 
 
 def parse_scene(raw, request, frames):

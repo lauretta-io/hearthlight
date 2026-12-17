@@ -2,6 +2,7 @@
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from media_retention import managed
 import os
 import time
 
@@ -21,7 +22,7 @@ def capture_reid_encounters(gallery, frames, request, database):
     root = Path(database).parent / 'reid-snapshots'
     root.mkdir(exist_ok=True, mode=0o700)
     with db:
-        cutoff = time.time() - 30*86400
+        cutoff = 0 if managed(database) else time.time() - 30*86400
         for key,file in db.execute('SELECT id,image_file FROM reid_encounters WHERE observed_at<? LIMIT 1000',(cutoff,)).fetchall():
             if len(file)==68 and file.endswith('.jpg') and all(c in '0123456789abcdef' for c in file[:-4]):
                 (root/file).unlink(missing_ok=True)

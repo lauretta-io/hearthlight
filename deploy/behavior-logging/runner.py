@@ -6,6 +6,7 @@ No database, frontend, notification connectors, or external inference API is nee
 from __future__ import annotations
 from zone_crossings import attach_crossings,ground_exit_descriptions
 from compact_context import model_input
+from frame_sampling import sample_packages, select_frames
 
 import argparse
 from datetime import datetime, timezone
@@ -27,12 +28,14 @@ from runtime_configuration import RuntimeConfiguration,scene_context,configurabl
 from activity import ActivityStore
 import moments
 from object_focus import refine_reports
+from possession_review import review_possessions
 from snapshots import capture_snapshots, prune_snapshots
 from clips import capture_clip, prune_clips
-from scene import SCENE_PROMPT, build_request, labeled_frames, parse_scene
+from scene import build_request, labeled_frames, parse_scene, scene_protocol
 from feature_bank import FeatureBank
 from reid_validation import capture_reid_encounters
 from person_reid import PersonGallery, TransReID
+from reid_frames import track_views
 from tracking import PersonDetector, link_detections
 
 STOP = threading.Event()
@@ -99,8 +102,8 @@ def validate_cameras(config):
 
 
 def sampling_settings():
-    count = int(os.environ.get("BEHAVIOR_SAMPLE_FRAMES", "16"))
-    fps = float(os.environ.get("BEHAVIOR_SAMPLE_FPS", "2"))
+    count = int(os.environ.get("BEHAVIOR_SAMPLE_FRAMES", "32"))
+    fps = float(os.environ.get("BEHAVIOR_SAMPLE_FPS", "4"))
     if count < 2 or not math.isfinite(fps) or fps <= 0:
         raise ValueError("Sampling requires at least two frames and a positive finite FPS")
     return count, fps
@@ -231,13 +234,15 @@ def analyze_sample(detector, models, frames, sample, store, operations, reid=Non
             tracking_status = "error"
             emit(operations, state="person_detection_error", error_type=type(error).__name__, **sample)
     person_ids = [None] * len(tracks)
+    views = []
     if reid is not None and gallery is not None:
         try:
-            qualities=[sum(min(1,(box[2]-box[0])/64)*min(1,(box[3]-box[1])/128) for _,box in track)/max(1,len(track)) for track in tracks]
-            assignments = gallery.assign([
-                reid.embed([frames[index].crop(box) for index, box in track]) for track in tracks
-            ], observed_at=datetime.fromisoformat(sample.get("sample_started_at", sample["sampled_at"])).timestamp(),
-                tracks=tracks,qualities=qualities,track_keys=[f"{sample['sample_id']}:{i}" for i in range(len(tracks))])
+            views = track_views(frames, tracks)
+            assignments = gallery.assign(
+                [view.embed(reid, frames) for view in views],
+                observed_at=datetime.fromisoformat(sample.get("sample_started_at", sample["sampled_at"])).timestamp(),
+                tracks=tracks, qualities=[v.quality for v in views], sample_fps=sample.get('sample_fps'),
+                track_keys=[f"{sample['sample_id']}:{i}" for i in range(len(tracks))])
             if len(assignments) != len(tracks):
                 raise ValueError("person_assignment_count_mismatch")
             person_ids = assignments
@@ -252,6 +257,8 @@ def analyze_sample(detector, models, frames, sample, store, operations, reid=Non
         except Exception as error:
             emit(operations, state="person_reid_error", error_type=type(error).__name__, **sample)
     request = build_request(sample, frames, tracks, person_ids, tracking_status)
+    for view, track in zip(views, request["tracks"]):
+        view.record(track)
     sample["zone_reports"] = request.get("zone_reports", [])
     try:
         if gallery is not None:
@@ -277,25 +284,25 @@ def analyze_sample(detector, models, frames, sample, store, operations, reid=Non
         visual_matches = models.visual_matches(frames)
     except Exception as error:
         emit(operations, state="visual_matching_error", error_type=type(error).__name__, **sample)
+    merchandise = next((rule["condition"] for rule in sample.get("alert_rules", [])
+                        if rule.get("condition", {}).get("kind") == "merchandise_removal"), None)
+    merchandise_enabled = merchandise is not None
+    if merchandise_enabled and len(frames) > 8:
+        try:
+            sample_packages(models, frames, request["tracks"])
+        except Exception as error:
+            emit(operations, state="package_sampling_error", error_type=type(error).__name__, **sample)
     raw_output = analysis = None
     status, error_code = "inference_failed", None
     try:
-        image_count = min(8,len(frames))
-        indices = sorted({round(i*(len(frames)-1)/max(1,image_count-1)) for i in range(image_count)})
+        indices = select_frames(frames, request['tracks'], request.get('zones', ()))
+        request['scene_frame_indices'] = indices
         model_request, model_catalog = model_input(request, indices)
-        labeled = labeled_frames(frames, model_catalog)
+        labeled = labeled_frames(frames, model_catalog, indices)
         inference_started = time.monotonic()
-        merchandise_prompt = ""
-        if any(rule.get("condition", {}).get("kind") == "merchandise_removal"
-               for rule in sample.get("alert_rules", [])):
-            merchandise_prompt = (
-                "\nFor Merchandise removal, record each clear visible pickup of a box or portable item. "
-                "In each new camera sample, report a visible box or portable item held or carried by the tracked person "
-                "as a hold or carry in new_possessions, even when earlier history already lists the item. "
-                "Report a visible put_down or give. Use only items visible with that person in these frames."
-            )
+        protocol = scene_protocol(model_catalog['tracks'], merchandise_enabled)
         raw_output = models.describe([labeled[i] for i in indices],
-                                     configurable_prompt(sample.get("capture_settings")) + "\n\nRequired output protocol:\n" + SCENE_PROMPT + merchandise_prompt + "\n\nINPUT_JSON:\n" + json.dumps(model_request,separators=(',',':')),
+                                     configurable_prompt(sample.get("capture_settings")) + "\n\nRequired output protocol:\n" + protocol + "\n\nINPUT_JSON:\n" + json.dumps(model_request,separators=(',',':')),
                                      max_new_tokens=scene_token_budget(model_catalog),frame_indices=indices)
         emit(operations,state="scene_inference_timing",sample_id=sample['sample_id'],camera_id=sample['camera_id'],
              seconds=round(time.monotonic()-inference_started,3),input_characters=len(json.dumps(model_request)),
@@ -319,6 +326,14 @@ def analyze_sample(detector, models, frames, sample, store, operations, reid=Non
         emit(operations, state="person_analysis_incomplete", issues=analysis["errors"], **sample)
     if analysis is not None:
         refine_reports(models, frames, request, analysis)
+    if merchandise_enabled:
+        # A malformed general scene response need not lose an independent
+        # item check. Preserve the original scene status for coverage.
+        reviewed = analysis or {"persons": [], "errors": [], "scene_description": ""}
+        review_possessions(models, frames, request, reviewed, sample, merchandise)
+        if reviewed["persons"]:
+            analysis = reviewed
+    if analysis is not None:
         analysis=ground_exit_descriptions(analysis,request)
         moment_sample = {**sample, "activity_model": models.vlm_id,
                          "activity_model_revision": models.revisions[models.vlm_id]}
@@ -425,10 +440,6 @@ def main():
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: STOP.set())
     while not STOP.is_set():
-        try:
-            prune_clips(activity_store.path)
-        except OSError as error:
-            emit(operations, state="person_clip_cleanup_error", error_type=type(error).__name__)
         started = time.monotonic()
         successes = 0
         inputs_received = 0
@@ -439,6 +450,12 @@ def main():
             except Exception as error:
                 emit(operations,state="runtime_configuration_unavailable",error_type=type(error).__name__)
                 STOP.wait(10);continue
+        # Fetch retention before the first legacy sweep after a restart.
+        # If the runtime is offline, defer pruning until policy is known.
+        try:
+            prune_clips(activity_store.path)
+        except OSError as error:
+            emit(operations, state="person_clip_cleanup_error", error_type=type(error).__name__)
         for camera in cameras:
             if STOP.is_set():
                 break

@@ -53,13 +53,19 @@ person detection. The setup command caches its weights on the local model volume
 Scene logging can run if the detector is unavailable. Check
 `person_detector_ready` and `person_analysis_completed` in the cycle status.
 
-The logger samples **16 frames at 2 FPS** from each camera. The first and last
-frames span 7.5 seconds. Change `BEHAVIOR_SAMPLE_FRAMES` and `BEHAVIOR_SAMPLE_FPS`
+The logger samples **32 frames at 4 FPS** from each camera. The first and last
+frames span 7.75 seconds. Change `BEHAVIOR_SAMPLE_FRAMES` and `BEHAVIOR_SAMPLE_FPS`
 in the Compose environment to adjust coverage. The 30-second interval is a
 minimum cycle target. Acquisition and inference can extend the cycle. Each
 camera is sampled sequentially, and gaps remain between its samples.
 `sample_started_at`, `sampled_at`, `sample_frame_count`, and `sample_fps` identify
 sample timing in the logs. Frame offsets are relative to the sampled sequence.
+The detector checks every frame in batches of eight. The scene model receives
+up to eight frames, recorded as zero-based `scene_frame_indices` in the request.
+Selection keeps the first and last frames and favors brief appearances, zone
+transitions and visual changes around the upper body. With Merchandise removal
+enabled, SigLIP checks up to 64 person crops in batches of eight and prioritizes
+possible package views. Neither motion nor these scores can trigger an alert. Object close-ups use up to eight frames of the relevant track.
 Temporary frames are deleted after sampling. Camera frames remain in memory
 for inference and are released afterward.
 
@@ -114,14 +120,29 @@ The logger emits a null `person_id` for tracks with fewer than two usable crops,
 competing matches, or unavailable Re-ID. Check `person_reid_ready` in cycle
 status.
 
+Both the logger and the exit tracker select up to six views spread across
+each track. They prefer sharp, unobstructed views away from the image edges
+and discard crops where another person's box covers at least half the area.
+When clear views are scarce, partial views can still contribute at reduced
+quality. The track stores the selected frame indices in `matching_frames`,
+best first, and their mean score in `matching_quality`. The representative
+snapshot uses the best selected view. Re-ID validation keeps the first
+observation for timing comparisons.
+
 The logger assigns IDs as each clip arrives. For close cosine matches, it
 reranks candidates using k-reciprocal neighbors, blending 70% weighted Jaccard
 distance with 30% cosine distance. Its shared window covers up to 96 assigned
 track embeddings from the last five minutes across all Office cameras. The
 window persists across container restarts, and older matches can still use the
 24-hour ID gallery. Reranking requires recent evidence for a contender and
-retains the cosine threshold and one-ID-per-clip rule. Existing log entries
-keep their assigned IDs. Check `person_reid_mode` in cycle status.
+retains the cosine threshold. Simultaneous tracks cannot share an ID.
+Two new fragments in a clip can share one new ID if at most two frames
+and at most one second of detections are missing, their endpoint boxes
+have at least 0.70 intersection over union, and cosine similarity is at
+least 0.90. Competing occupants or ambiguous continuations block this
+link. The second fragment does not add a second gallery observation.
+Existing log entries keep their assigned IDs. Check `person_reid_mode`
+in cycle status.
 
 Appearance matches can split or merge people incorrectly, especially
 when clothing, viewpoint, or lighting changes. Existing log entries lack the
@@ -223,11 +244,23 @@ raw joint VLM response so invalid results can be investigated.
 
 A clear VLM attribution and a resolved `person_id` are required to update a
 person's item association. The resulting `possession_status` is
-`observed_with_person`, `observed_in_bag`, `observed_released`, or `unclear`.
+`observed_with_person`, `observed_in_bag`, `observed_released`, `observed_absent`,
+or `unclear`.
 Frame references and `start_offset_seconds` / `end_offset_seconds` connect the
 event to the sampled sequence. The local database keeps the most recent state,
 its observation time, and whether a subsequent valid sample observed the item.
 Read the timestamps when assessing how recent an association is.
+
+When Merchandise removal is enabled, a confirmed pickup starts a watch for
+that person and item. A later matching hold or carry resets the departure timer.
+If the scene report cannot confirm possession, the recorder checks up to six
+views of the tracked person against the earlier item description. A clear
+`seen_without_item` observation requires two distinct views with empty hands
+and an unobstructed carrying area. It links to the pickup and triggers review
+without waiting for the departure timer. A visible return or handoff ends the
+watch. Bagging, occlusion and missing reports cannot establish absence.
+The check follows the recorded person identity and item description. It cannot
+establish unique physical identity for two identical items.
 
 An `item_id` groups matching item descriptions for one person. Its scope is
 `person_and_description`. Appearance changes can split a group, and identical

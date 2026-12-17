@@ -173,7 +173,12 @@ class ActivityStore:
         for index, event in enumerate(activity["events"]):
             event_id = uuid5(NAMESPACE_URL, f"{sample['sample_id']}:{track_id}:{index}").hex
             attributed = person_id is not None and event["actor"] == "target" and event["certainty"] == "clear"
-            state = ACTIONS[event["action"]] if attributed else "unclear"
+            # Only the dedicated follow-up review can record an absence.
+            # Keep it out of the general scene model's accepted action vocabulary.
+            if attributed and event["action"] == "seen_without_item" and event.get("pickup_event_id"):
+                state = "observed_absent"
+            else:
+                state = ACTIONS[event["action"]] if attributed else "unclear"
             item_id = None
             if state != "unclear":
                 # This key groups descriptions for one person. It cannot establish
@@ -259,6 +264,7 @@ class ActivityStore:
                     "description": report["description"], "events": report["events"],
                     "moment": report.get("moment"),
                     "object_refinement": report.get("object_refinement"),
+                    "possession_checks": report.get("possession_checks", []),
                     "state_changes": report.get("state_changes", {}),
                     "zone_motion":report.get("zone_motion",[]),"zone_grounding":report.get("zone_grounding"),"model_description_before_zone_check":report.get("model_description_before_zone_check"),
                     "analysis_status": report["analysis_status"], "error_code": report["error_code"],

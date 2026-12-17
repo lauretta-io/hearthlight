@@ -46,11 +46,15 @@ class PersonDetector:
         self.device = device
 
     def detect(self, images):
-        results = self.model.predict(images, classes=[0], conf=0.35, device=self.device, verbose=False)
-        return [
-            [
-                (floor(x1), floor(y1), ceil(x2), ceil(y2))
-                for x1, y1, x2, y2 in result.boxes.xyxy.cpu().tolist()
-            ]
-            for result in results
-        ]
+        boxes = []
+        for start in range(0, len(images), 8):
+            batch = images[start:start+8]
+            results = self.model.predict(batch, classes=[0], conf=0.35, device=self.device, verbose=False)
+            if len(results) != len(batch):
+                raise ValueError('incomplete_person_detections')
+            for result in results:
+                boxes.append([
+                    (floor(x1), floor(y1), ceil(x2), ceil(y2))
+                    for x1, y1, x2, y2 in result.boxes.xyxy.cpu().tolist()
+                ])
+        return boxes

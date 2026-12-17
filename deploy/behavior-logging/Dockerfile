@@ -20,8 +20,8 @@ ENV PYTHONPATH=/opt/model-zoo/src \
     TOKENIZERS_PARALLELISM=false \
     PYTHONUNBUFFERED=1
 COPY shared/model_zoo/src/hearthlight_model_zoo /opt/model-zoo/src/hearthlight_model_zoo
-COPY deploy/behavior-logging/tracking.py deploy/behavior-logging/person_reid.py deploy/behavior-logging/rerank.py deploy/behavior-logging/activity.py deploy/behavior-logging/scene.py deploy/behavior-logging/history.py /opt/behavior/
-COPY deploy/behavior-logging/runner.py deploy/behavior-logging/exit_tracker.py deploy/behavior-logging/compact_context.py /opt/behavior/
+COPY deploy/behavior-logging/tracking.py deploy/behavior-logging/person_reid.py deploy/behavior-logging/reid_frames.py deploy/behavior-logging/rerank.py deploy/behavior-logging/activity.py deploy/behavior-logging/scene.py deploy/behavior-logging/history.py /opt/behavior/
+COPY deploy/behavior-logging/possession_review.py deploy/behavior-logging/frame_sampling.py deploy/behavior-logging/runner.py deploy/behavior-logging/exit_tracker.py deploy/behavior-logging/compact_context.py /opt/behavior/
 COPY deploy/behavior-logging/moments.py /opt/behavior/moments.py
 COPY deploy/behavior-logging/zone_crossings.py /opt/behavior/zone_crossings.py
 COPY deploy/behavior-logging/zone_geometry.py /opt/behavior/zone_geometry.py
@@ -34,6 +34,7 @@ COPY deploy/behavior-logging/interactions.py /opt/behavior/interactions.py
 COPY deploy/behavior-logging/incidents.py /opt/behavior/incidents.py
 COPY deploy/behavior-logging/snapshots.py /opt/behavior/snapshots.py
 COPY deploy/behavior-logging/clips.py /opt/behavior/clips.py
+COPY deploy/behavior-logging/media_retention.py /opt/behavior/media_retention.py
 COPY deploy/behavior-logging/exit_observations.py /opt/behavior/exit_observations.py
 COPY deploy/behavior-logging/reid_validation.py /opt/behavior/reid_validation.py
 COPY deploy/behavior-logging/feature_bank.py /opt/behavior/feature_bank.py

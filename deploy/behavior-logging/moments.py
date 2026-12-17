@@ -109,7 +109,7 @@ def prepare(db, sample, track, report, scene_description, evaluate_text, persons
         if prior.get('target_kind') != 'object' or is_fixed_fixture(prior.get('item')):
             continue
         state = {'observed_with_person': 'with_person', 'observed_in_bag': 'in_bag',
-                 'observed_released': 'released'}.get(prior.get('last_observed_possession'))
+                 'observed_released': 'released', 'observed_absent': 'absent'}.get(prior.get('last_observed_possession'))
         if not state:
             continue
         key = object_key(prior)
@@ -129,20 +129,20 @@ def prepare(db, sample, track, report, scene_description, evaluate_text, persons
         old = possessions.get(key)
         state = {'pick_up': 'with_person', 'hold': 'with_person', 'carry': 'with_person',
                  'receive': 'with_person', 'take_out_of_bag': 'with_person',
-                 'put_in_bag': 'in_bag', 'put_down': 'released', 'give': 'released'}.get(action)
+                 'put_in_bag': 'in_bag', 'seen_without_item': 'absent', 'put_down': 'released', 'give': 'released'}.get(action)
         if not state or key == '|':
             continue
         changed = old is None or old['state'] != state
         # Repeated observations do not establish a new acquisition. A release
         # followed by another pickup remains a new transition, even within 3 logs.
+        origin = (old or {}).get('origin')
+        if action in ('pick_up', 'receive'):
+            origin = 'observed_pickup' if action == 'pick_up' else 'received'
+        elif origin is None:
+            origin = 'removed_from_bag' if action == 'take_out_of_bag' else 'first_seen_with_item'
+        possessions[key] = {'item': event['item'], 'appearance': event['appearance'],
+                            'state': state, 'origin': origin, 'timestamp': sample['sampled_at']}
         if changed:
-            origin = (old or {}).get('origin')
-            if action in ('pick_up', 'receive'):
-                origin = 'observed_pickup' if action == 'pick_up' else 'received'
-            elif origin is None:
-                origin = 'removed_from_bag' if action == 'take_out_of_bag' else 'first_seen_with_item'
-            possessions[key] = {'item': event['item'], 'appearance': event['appearance'],
-                                'state': state, 'origin': origin, 'timestamp': sample['sampled_at']}
             changes.append({'kind': 'possession_change', 'item': key,
                             'previous': (old or {}).get('state'), 'current': state})
             changed_events.append(event)
